@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Video Sprite Sheet Generator (5x20)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Video & GIF Sprite Sheet Generator (5x20)</title>
     <style>
         body {
             font-family: Arial, sans-serif;
@@ -22,6 +23,7 @@
         input[type="file"] {
             margin: 20px 0;
             padding: 10px;
+            max-width: 100%;
         }
         button {
             background-color: #007bff;
@@ -34,9 +36,7 @@
             display: none;
             margin: 20px auto;
         }
-        button:hover {
-            background-color: #0056b3;
-        }
+        button:hover { background-color: #0056b3; }
         #canvas-container {
             margin-top: 20px;
             overflow: auto;
@@ -55,18 +55,18 @@
             margin-top: 15px;
         }
     </style>
+    <script src="https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/dist/gifuct-js.min.js"></script>
 </head>
 <body>
-
 <div class="container">
     <h2>100-Frame Sprite Sheet Generator</h2>
-    <p>Select your video file to generate a 5-column, 20-row sprite sheet.</p>
-    
-    <input type="file" id="videoInput" accept="video/*"><br>
-    <div id="status"></div>
-    
+    <p>Select an MP4/video or GIF file to generate a 5-column, 20-row sprite sheet.</p>
+
+    <input type="file" id="mediaInput" accept="video/mp4,video/*,.mp4,image/gif,.gif"><br>
+    <div id="status" aria-live="polite"></div>
+
     <button id="downloadBtn">Download Sprite Sheet (PNG)</button>
-    
+
     <div id="canvas-container">
         <canvas id="spriteCanvas"></canvas>
     </div>
@@ -75,7 +75,7 @@
 <video id="hiddenVideo" style="display:none;" muted playsinline></video>
 
 <script>
-const videoInput = document.getElementById('videoInput');
+const mediaInput = document.getElementById('mediaInput');
 const hiddenVideo = document.getElementById('hiddenVideo');
 const statusDiv = document.getElementById('status');
 const downloadBtn = document.getElementById('downloadBtn');
@@ -85,70 +85,176 @@ const ctx = canvas.getContext('2d');
 const TARGET_FRAMES = 100;
 const COLS = 5;
 const ROWS = 20;
-const MAX_FRAME_WIDTH = 200; // Limits individual frame width to prevent mobile memory crashes
+const MAX_FRAME_WIDTH = 200;
 
-videoInput.addEventListener('change', function(e) {
-    const file = e.target.files[0];
+let currentObjectUrl = null;
+
+mediaInput.addEventListener('change', async function(event) {
+    const file = event.target.files[0];
     if (!file) return;
 
-    statusDiv.textContent = "Loading video...";
-    const fileURL = URL.createObjectURL(file);
-    hiddenVideo.src = fileURL;
-    hiddenVideo.load();
+    downloadBtn.style.display = 'none';
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    statusDiv.textContent = 'Loading file...';
+
+    if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+    currentObjectUrl = URL.createObjectURL(file);
+
+    try {
+        if (file.type === 'image/gif' || file.name.toLowerCase().endsWith('.gif')) {
+            await generateFromGif(file);
+        } else if (file.type.startsWith('video/') || /\.mp4$/i.test(file.name)) {
+            await generateFromVideo(currentObjectUrl);
+        } else {
+            throw new Error('Please choose an MP4/video or GIF file.');
+        }
+    } catch (error) {
+        console.error(error);
+        statusDiv.textContent = 'Could not process this file: ' + error.message;
+    }
 });
 
-hiddenVideo.addEventListener('loadedmetadata', async function() {
-    statusDiv.textContent = "Extracting frames...";
-    
+async function generateFromVideo(fileUrl) {
+    statusDiv.textContent = 'Loading video...';
+    hiddenVideo.src = fileUrl;
+    hiddenVideo.load();
+
+    await new Promise((resolve, reject) => {
+        hiddenVideo.onloadedmetadata = resolve;
+        hiddenVideo.onerror = () => reject(new Error('The video could not be opened.'));
+    });
+
+    statusDiv.textContent = 'Extracting video frames...';
     const duration = hiddenVideo.duration;
-    
-    // Scale down frame dimensions proportionally to save memory
     let frameWidth = hiddenVideo.videoWidth;
     let frameHeight = hiddenVideo.videoHeight;
-    
+
+    if (!frameWidth || !frameHeight || !Number.isFinite(duration)) {
+        throw new Error('The video has no usable dimensions or duration.');
+    }
+
     if (frameWidth > MAX_FRAME_WIDTH) {
         const scale = MAX_FRAME_WIDTH / frameWidth;
         frameWidth = Math.round(frameWidth * scale);
         frameHeight = Math.round(frameHeight * scale);
     }
-    
-    // Set canvas dimensions for the scaled sprite sheet
-    const spriteWidth = frameWidth * COLS;
-    const spriteHeight = frameHeight * ROWS;
-    canvas.width = spriteWidth;
-    canvas.height = spriteHeight;
 
-    // Calculate timestamps for 100 frames
-    const timestamps = [];
-    for (let i = 0; i < TARGET_FRAMES; i++) {
-        timestamps.push((i / (TARGET_FRAMES - 1)) * duration);
-    }
-
-    let frameCount = 0;
+    prepareSpriteCanvas(frameWidth, frameHeight);
 
     for (let i = 0; i < TARGET_FRAMES; i++) {
-        await seekToTime(timestamps[i]);
-        
-        // Draw scaled frame onto its grid position
+        const time = (i / TARGET_FRAMES) * duration;
+        await seekToTime(time);
         const col = i % COLS;
         const row = Math.floor(i / COLS);
         ctx.drawImage(hiddenVideo, col * frameWidth, row * frameHeight, frameWidth, frameHeight);
-        
-        frameCount++;
-        statusDiv.textContent = `Extracted frame ${frameCount} / ${TARGET_FRAMES}`;
+        statusDiv.textContent = 'Extracted video frame ' + (i + 1) + ' / ' + TARGET_FRAMES;
     }
 
-    statusDiv.textContent = "Sprite sheet generated successfully!";
-    downloadBtn.style.display = "inline-block";
-});
+    finishGeneration();
+}
 
 function seekToTime(time) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+        hiddenVideo.onseeked = resolve;
+        hiddenVideo.onerror = () => reject(new Error('The video frame could not be read.'));
         hiddenVideo.currentTime = time;
-        hiddenVideo.onseeked = function() {
-            resolve();
-        };
     });
+}
+
+async function generateFromGif(file) {
+    if (!window.gifuct || !window.gifuct.parseGIF || !window.gifuct.decompressFrames) {
+        throw new Error('The GIF decoder did not load. Check your internet connection and try again.');
+    }
+
+    statusDiv.textContent = 'Reading GIF frames...';
+    const buffer = await file.arrayBuffer();
+    const gif = window.gifuct.parseGIF(buffer);
+    const frames = window.gifuct.decompressFrames(gif, true);
+
+    const gifWidth = gif.lsd.width;
+    const gifHeight = gif.lsd.height;
+    if (!frames.length || !gifWidth || !gifHeight) {
+        throw new Error('This GIF does not contain readable frames.');
+    }
+
+    let frameWidth = gifWidth;
+    let frameHeight = gifHeight;
+    if (frameWidth > MAX_FRAME_WIDTH) {
+        const scale = MAX_FRAME_WIDTH / frameWidth;
+        frameWidth = Math.round(frameWidth * scale);
+        frameHeight = Math.round(frameHeight * scale);
+    }
+    prepareSpriteCanvas(frameWidth, frameHeight);
+
+    // Compose GIF frames in order so transparency and disposal are respected.
+    const workCanvas = document.createElement('canvas');
+    workCanvas.width = gifWidth;
+    workCanvas.height = gifHeight;
+    const workCtx = workCanvas.getContext('2d');
+    const restoreCanvas = document.createElement('canvas');
+    restoreCanvas.width = gifWidth;
+    restoreCanvas.height = gifHeight;
+    const restoreCtx = restoreCanvas.getContext('2d');
+
+    const delays = frames.map(frame => Math.max(20, Number(frame.delay) || 100));
+    const totalDuration = delays.reduce((sum, delay) => sum + delay, 0);
+    let frameIndex = 0;
+    let elapsedBeforeFrame = 0;
+    let activeFrame = false;
+    let previousFrame = null;
+
+    function drawNextGifFrame() {
+        if (activeFrame && previousFrame) {
+            if (previousFrame.disposalType === 2) {
+                workCtx.clearRect(previousFrame.dims.left, previousFrame.dims.top,
+                    previousFrame.dims.width, previousFrame.dims.height);
+            } else if (previousFrame.disposalType === 3) {
+                workCtx.clearRect(0, 0, gifWidth, gifHeight);
+                workCtx.drawImage(restoreCanvas, 0, 0);
+            }
+        }
+
+        const frame = frames[frameIndex];
+        if (frame.disposalType === 3) {
+            restoreCtx.clearRect(0, 0, gifWidth, gifHeight);
+            restoreCtx.drawImage(workCanvas, 0, 0);
+        }
+
+        const imageData = new ImageData(new Uint8ClampedArray(frame.patch), frame.dims.width, frame.dims.height);
+        workCtx.putImageData(imageData, frame.dims.left, frame.dims.top);
+        previousFrame = frame;
+        activeFrame = true;
+    }
+
+    for (let i = 0; i < TARGET_FRAMES; i++) {
+        const targetTime = (i / TARGET_FRAMES) * totalDuration;
+
+        while (frameIndex < frames.length - 1 &&
+               targetTime >= elapsedBeforeFrame + delays[frameIndex]) {
+            elapsedBeforeFrame += delays[frameIndex];
+            frameIndex++;
+            drawNextGifFrame();
+        }
+
+        if (!activeFrame) drawNextGifFrame();
+
+        const col = i % COLS;
+        const row = Math.floor(i / COLS);
+        ctx.drawImage(workCanvas, col * frameWidth, row * frameHeight, frameWidth, frameHeight);
+        statusDiv.textContent = 'Extracted GIF frame ' + (i + 1) + ' / ' + TARGET_FRAMES;
+    }
+
+    finishGeneration();
+}
+
+function prepareSpriteCanvas(frameWidth, frameHeight) {
+    canvas.width = frameWidth * COLS;
+    canvas.height = frameHeight * ROWS;
+}
+
+function finishGeneration() {
+    statusDiv.textContent = 'Sprite sheet generated successfully!';
+    downloadBtn.style.display = 'inline-block';
 }
 
 downloadBtn.addEventListener('click', function() {
@@ -158,6 +264,5 @@ downloadBtn.addEventListener('click', function() {
     link.click();
 });
 </script>
-
 </body>
 </html>
